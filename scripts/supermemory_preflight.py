@@ -44,6 +44,10 @@ from supermemory_adapter.errors import (  # noqa: E402
     SupermemoryAdapterError,
 )
 from supermemory_adapter.manifests import atomic_write_json, redact, utc_now_iso  # noqa: E402
+from supermemory_adapter.preflight_gate import (  # noqa: E402
+    LATEST_PASSED_PREFLIGHT,
+    PREFLIGHT_ARTIFACT_SCHEMA_VERSION,
+)
 import os  # noqa: E402
 
 
@@ -220,7 +224,10 @@ class Preflight:
                 search_mode="hybrid",
                 rerank=False,
                 rewrite_query=False,
-                include={"summaries": True, "chunks": True, "documents": True},
+                # Normal V4 hybrid mode returns standalone memory and chunk
+                # results. The deprecated include.chunks flag instead selects
+                # the legacy memory-with-embedded-chunks response shape.
+                include={"summaries": True, "documents": True},
             )
             if last_response.get("results"):
                 visible_after = time.monotonic() - visibility_started
@@ -240,7 +247,7 @@ class Preflight:
                 search_mode="hybrid",
                 rerank=False,
                 rewrite_query=False,
-                include={"summaries": True, "chunks": True, "documents": True},
+                include={"summaries": True, "documents": True},
             )
             self.record("search_limit_accepted", True,
                         requested_limit=self.args.search_limit,
@@ -281,9 +288,15 @@ class Preflight:
 
         passed = all(check["ok"] for check in self.checks)
         return {
+            "artifact_schema_version": PREFLIGHT_ARTIFACT_SCHEMA_VERSION,
             "generated_at_utc": utc_now_iso(),
             "base_url": self.base_url_recorded,
             "container_tag": self.container,
+            "search_contract": {
+                "search_mode": "hybrid",
+                "deprecated_include_chunks": False,
+                "standalone_chunks_expected": True,
+            },
             "endpoints": {
                 "ingest": "POST /v3/documents",
                 "status": "GET /v3/documents/{customId}",
@@ -311,6 +324,7 @@ def main() -> None:
     if not report["all_passed"]:
         print(f"BLOCKED: failed checks: {report['blockers']}")
         sys.exit(1)
+    atomic_write_json(out_dir / LATEST_PASSED_PREFLIGHT, report)
     print("All preflight checks passed. The benchmark ingestion gate is open.")
 
 

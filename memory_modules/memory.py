@@ -57,6 +57,10 @@ class Memory(ABC):
         """Apply non-persisted runtime overrides after build/load."""
         return None
 
+    def close(self) -> None:
+        """Release backend resources. Backends without resources are no-ops."""
+        return None
+
     def post_query_hook(
         self,
         *,

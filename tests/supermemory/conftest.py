@@ -54,6 +54,7 @@ class FakeSupermemoryClient:
         self.add_calls = 0
         self.get_calls = 0
         self.search_calls = 0
+        self.last_search_kwargs: dict[str, Any] | None = None
         self.delete_calls = 0
         self.polls_until_done = polls_until_done
         self.fail_upload_at = fail_upload_at
@@ -66,6 +67,16 @@ class FakeSupermemoryClient:
     @property
     def request_count(self) -> int:
         return self.add_calls + self.get_calls + self.search_calls + self.delete_calls
+
+    @property
+    def limiter_snapshot(self) -> dict[str, int]:
+        return {
+            "configured_cap": 1,
+            "effective_cap": 1,
+            "in_flight": 0,
+            "peak_in_flight": 1 if self.request_count else 0,
+            "throttle_events": 0,
+        }
 
     def close(self) -> None:
         return None
@@ -155,6 +166,7 @@ class FakeSupermemoryClient:
 
     def search_v4(self, **kwargs: Any) -> dict[str, Any]:
         self.search_calls += 1
+        self.last_search_kwargs = dict(kwargs)
         return self.search_response
 
     def delete_document(self, doc_id_or_custom_id: str) -> None:

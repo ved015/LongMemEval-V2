@@ -805,6 +805,7 @@ def build_prompt_row_with_per_question_memory(
         f"(memory_query={prompt_row['memory_query_duration_seconds']:.1f}s)",
         flush=True,
     )
+    memory.close()
     return prompt_row
 
 
@@ -897,6 +898,8 @@ def reader_prompt_signature(args: argparse.Namespace, row: dict[str, Any]) -> st
     payload = json.dumps(
         {
             "model": args.model,
+            "base_url": args.base_url,
+            "api_key_env": args.api_key_env,
             "prompt_messages": row["prompt_messages"],
             "max_completion_tokens": args.max_completion_tokens,
             "reasoning_effort": args.reasoning_effort,
@@ -1106,10 +1109,12 @@ def evaluation_cache_key(row: dict[str, Any], eval_config: dict[str, Any]) -> st
                 str(row["answer_gold"]).encode("utf-8")
             ).hexdigest(),
             "evaluator_model": eval_config.get("evaluator_model"),
+            "evaluator_base_url": eval_config.get("evaluator_base_url"),
             "evaluator_reasoning_effort": eval_config.get("evaluator_reasoning_effort"),
             "evaluator_max_completion_tokens": eval_config.get(
                 "evaluator_max_completion_tokens"
             ),
+            "evaluator_timeout_seconds": eval_config.get("evaluator_timeout_seconds"),
         },
         sort_keys=True,
         ensure_ascii=True,
@@ -1307,6 +1312,7 @@ def main() -> None:
                 save_memory(shared_memory, memory_state_dir)
         if args.skip_evaluation:
             print(f"Saved shared memory to {memory_state_dir} and skipping evaluation.")
+            shared_memory.close()
             return
     else:
         if args.prompt_build_max_workers > 1:
@@ -1641,6 +1647,8 @@ def main() -> None:
     if shared_haystack_ids is not None:
         aggregated["shared_haystack_ids"] = shared_haystack_ids
     save_json(output_dir / "aggregated_metrics.json", aggregated)
+    if shared_memory is not None:
+        shared_memory.close()
 
 
 if __name__ == "__main__":

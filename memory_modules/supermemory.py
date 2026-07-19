@@ -307,6 +307,16 @@ class SupermemoryMemory(Memory):
             except Exception:
                 pass
 
+    def close(self) -> None:
+        """Close HTTP and per-thread SQLite resources deterministically."""
+        with self._lock:
+            if self._client is not None:
+                self._client.close()
+                self._client = None
+            if self._store is not None:
+                self._store.close()
+                self._store = None
+
     def _run_ingestion_locked(self) -> None:
         state_dir = self._state_dir()
         state_dir.mkdir(parents=True, exist_ok=True)

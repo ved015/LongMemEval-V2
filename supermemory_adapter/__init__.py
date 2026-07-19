@@ -33,7 +33,7 @@ SPLITTER_VERSION = 1
 
 # Version of the search-result normalization algorithm (part of the query
 # fingerprint so cached evidence is invalidated when normalization changes).
-RETRIEVAL_NORMALIZATION_VERSION = 1
+RETRIEVAL_NORMALIZATION_VERSION = 2
 
 # Upstream commit this fork was created from (recorded per plan section 4.2).
 UPSTREAM_PINNED_COMMIT = "be15ea6e995462f3391c1a610892df3f67dfa7bd"

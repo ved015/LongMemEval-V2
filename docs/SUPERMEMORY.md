@@ -84,9 +84,18 @@ git check-ignore .env.local         # MUST print .env.local
 ```
 
 Required environment (see `.env.example`): `SUPERMEMORY_API_KEY`,
-`SUPERMEMORY_APPROACH`, `DATA_ROOT`, reader endpoint (`READER_BASE_URL`,
-`READER_MODEL`), and `OPENAI_API_KEY` for the official LLM evaluators
+`SUPERMEMORY_APPROACH`, `SUPERMEMORY_DATASET_REVISION`, `DATA_ROOT`, reader
+endpoint/key (`READER_BASE_URL`, `READER_API_KEY`, `READER_MODEL`), and
+`OPENAI_API_KEY` for the official LLM evaluators
 (default `gpt-5.2`, `medium` reasoning effort — the official configuration).
+
+The reader is provider-neutral and uses an OpenAI-compatible endpoint. A
+Cloudflare credential can be placed in `READER_API_KEY`; set
+`READER_BASE_URL` and `READER_MODEL` to Cloudflare's exact compatible endpoint
+and model identifier. Before scoring, verify that this endpoint exposes the
+required Qwen model and accepts the official text/image request shape and
+context size; a different Qwen checkpoint is a disclosed benchmark variant,
+not a reproduction of the official reader condition.
 
 Install the official environment per the top-level README, then prepare and
 validate the dataset (`data/download_data.py`, `data/prepare_data.py`,
@@ -130,7 +139,12 @@ Probes the live account for: ingestion, customId idempotency, readiness
 timing, memory-entry visibility, single-key and array-valued
 `filterByMetadata` acceptance, done→searchable delay, the configured search
 limit, and zero-memory document handling; then cleans up. Redacted artifacts
-land in `preflight_artifacts/`. **The full benchmark is blocked until this
+land in `preflight_artifacts/`; a successful run also atomically updates
+`preflight_artifacts/latest_passed.json`. The canary and full benchmark
+launchers enforce that this gate matches the API base URL, validates normal
+hybrid search without deprecated `include.chunks`, covers the configured
+search limit, and is at most 24 hours old (override with
+`SUPERMEMORY_PREFLIGHT_MAX_AGE_HOURS`). **Ingestion is blocked until this
 passes.** If the measured done→searchable delay is nonzero, set
 `stabilization_seconds` accordingly (with the measurement as evidence). Only
 enable `allow_multi_predecessor` after verifying array-filter OR semantics.
@@ -146,19 +160,36 @@ Reports questions/haystacks/containers, logical documents, physical parts,
 split records, chars/estimated tokens, largest document, screenshot totals,
 concurrency, and per-haystack run fingerprints — with zero network calls.
 
-### 3. Small benchmark
+### 3. One-trajectory canary
+
+After adding an approach, ingest exactly one real trajectory into an isolated
+container without modifying an official haystack:
+
+```bash
+python scripts/supermemory_canary.py \
+  --domain enterprise --tier small \
+  --question-id <question-id> --trajectory-position 0
+```
+
+This performs ingestion only. Add `--query "..."` for one normal V4 hybrid
+search; it never calls the Qwen reader or evaluator. The command prints the
+container tag to open in the Supermemory UI and the same command resumes from
+its SQLite checkpoint. `--limit 1` on the official runner selects one question
+but still retains that question's complete official haystack.
+
+### 4. Small benchmark
 
 ```bash
 export DATA_ROOT=... OUTPUT_ROOT=runs TIER=small SUPERMEMORY_APPROACH=<name>
 evaluation/scripts/run_supermemory.sh
 ```
 
-Runs web and enterprise sequentially (set
-`SUPERMEMORY_PARALLEL_DOMAINS=yes` to run both containers concurrently behind
-the shared process-wide request limiter), then prints the official
-`combine_aggregated_metrics.py` command.
+Runs web and enterprise sequentially, behind a process-wide limiter within
+each domain run, then prints the official `combine_aggregated_metrics.py`
+command. Cross-domain process parallelism is intentionally unavailable because
+separate Python processes cannot share one limiter.
 
-### 4. Resume after interruption
+### 5. Resume after interruption
 
 Resume is the default and is always the same command:
 
@@ -181,7 +212,7 @@ python scripts/inspect_supermemory_run.py  --output-dir runs/supermemory_web_sma
     [--failed] [--zero-memory] [--queries] [--events 20] [--trajectory <id>]
 ```
 
-### 5. Save / load memory state
+### 6. Save / load memory state
 
 ```bash
 # build + save without evaluating:
@@ -195,7 +226,7 @@ The saved state contains the checkpoint DB, manifests, query artifacts, and
 `adapter_state.json` — never API keys. On load the fingerprint is recomputed
 and must match.
 
-### 6. Medium benchmark
+### 7. Medium benchmark
 
 Medium requires the dry-run report first and an explicit confirmation:
 
@@ -220,15 +251,15 @@ on `run_eval.py`, or in `memory_params` when invoking `harness.py` directly.
 | `approach` | — (required) | registered approach name |
 | `approach_version` | null | optional pin; mismatch fails fast |
 | `container_prefix` | `lme-v2` | |
-| `dataset_revision` | `unspecified` | record your snapshot SHA |
+| `dataset_revision` | `unspecified` | placeholder only; canary/full launchers require an exact snapshot revision |
 | `trajectory_concurrency` | 4 | independent trajectories per container |
 | `document_concurrency_per_trajectory` | 1 | >1 only affects explicitly parallel documents |
-| `max_in_flight_requests` | 16 | process-wide HTTP cap (shared across containers) |
+| `max_in_flight_requests` | 16 | process-wide HTTP cap shared across containers in the same Python process |
 | `search_mode` | `hybrid` | V4 `/v4/search` |
 | `search_limit` | 100 | verify with preflight; disclose the API max if lower |
 | `search_threshold` | 0.3 | |
 | `rerank`, `rewrite_query` | false | |
-| `include_summaries/chunks/documents` | true | `include_documents` supplies provenance |
+| `include_summaries/chunks/documents` | true | `include_chunks` retains independent chunk results from normal hybrid mode; deprecated API `include.chunks` is never sent; `include_documents` supplies provenance |
 | `include_related_memories` | false | |
 | `include_retrieved_state_images` | true | screenshot image context items |
 | `max_upload_attempts` | 8 | |
@@ -236,7 +267,7 @@ on `run_eval.py`, or in `memory_params` when invoking `harness.py` directly.
 | `poll_interval_seconds` / `_max` | 2 / 15 | exponential poll backoff |
 | `stabilization_seconds` | 0 | set only from preflight measurement |
 | `max_document_chars` | 200000 | splitter limit; confirm via preflight |
-| `dreaming` | `instant` | deterministic per-document processing; `dynamic` lets the service group documents (timing-dependent) |
+| `dreaming` | `instant` | required; dynamic grouping is rejected because it is timing-dependent and has a separate readiness lifecycle |
 | `root_filter_mode` | `self` | root docs extract with an empty memory context; `none` sends no filter |
 | `allow_multi_predecessor` | false | enable only after preflight verifies array-filter semantics |
 | `record_memory_counts` | true | zero-memory diagnostics via `/v3/documents/by-ids` |
@@ -258,7 +289,7 @@ Per harness output directory:
 <output>/memory_workspace/shared/supermemory_state/
     checkpoint.sqlite3                        runs/trajectories/documents/queries/events
     run_manifest.json                         fingerprint payload, container, approach
-    ingestion_summary.json                    wall-clock, attempts, API call counts
+    ingestion_summary.json                    wall-clock, attempts, API calls, observed request concurrency/throttling
     queries/<question_id>.raw.json            complete raw V4 response + timing
     queries/<question_id>.normalized.json     context items + evidence provenance
 <output>/reader_outputs.jsonl                 per-question reader responses (resume)
@@ -293,9 +324,8 @@ the inspect script — never mixed into the official accuracy number.
 - **`search_limit` 100** is the intended configuration; the preflight verifies
   the account's actual maximum, which must be disclosed if lower. Token-budget
   enforcement (200K) remains the official harness's job.
-- **`dreaming: "instant"`** is the default for determinism and causal scoping;
-  it bills one extra operation per document. `dynamic` grouping is
-  timing-dependent and therefore not used for reported runs.
+- **`dreaming: "instant"`** is required for deterministic causal scoping and
+  bills one extra operation per document. `dynamic` grouping is rejected.
 - **Root-document extraction scope** defaults to `self` (empty context) so no
   cross-trajectory context can leak into a chain root; `none` reproduces the
   service's default behavior and is configurable + fingerprinted.

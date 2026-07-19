@@ -74,6 +74,7 @@ def normalize_results(
     raw_response: Mapping[str, Any],
     *,
     include_summaries: bool,
+    include_chunks: bool = True,
 ) -> tuple[list[EvidenceItem], dict[str, Any]]:
     """Convert one raw V4 response into ordered, deduplicated evidence.
 
@@ -101,17 +102,18 @@ def normalize_results(
         memory_text = result.get("memory")
         if not (isinstance(memory_text, str) and memory_text.strip()):
             memory_text = None
-        singular_chunk = result.get("chunk")
         chunk_texts: list[str] = []
-        if isinstance(singular_chunk, str) and singular_chunk.strip():
-            chunk_texts.append(singular_chunk)
-        attached = result.get("chunks")
-        if isinstance(attached, list):
-            for chunk in attached:
-                if isinstance(chunk, dict):
-                    content = chunk.get("content")
-                    if isinstance(content, str) and content.strip():
-                        chunk_texts.append(content)
+        if include_chunks:
+            singular_chunk = result.get("chunk")
+            if isinstance(singular_chunk, str) and singular_chunk.strip():
+                chunk_texts.append(singular_chunk)
+            attached = result.get("chunks")
+            if isinstance(attached, list):
+                for chunk in attached:
+                    if isinstance(chunk, dict):
+                        content = chunk.get("content")
+                        if isinstance(content, str) and content.strip():
+                            chunk_texts.append(content)
         stats["chunks_total"] += len(chunk_texts)
         deduped_chunks: list[str] = []
         for chunk_text in chunk_texts:
@@ -234,7 +236,6 @@ class SearchRunner:
         )
         include = {
             "summaries": self.config.include_summaries,
-            "chunks": self.config.include_chunks,
             "documents": self.config.include_documents,
             "relatedMemories": self.config.include_related_memories,
         }
@@ -276,7 +277,9 @@ class SearchRunner:
         raw_path = self.artifacts_dir / f"{question_id}.raw.json"
         normalized_path = self.artifacts_dir / f"{question_id}.normalized.json"
         evidence, stats = normalize_results(
-            raw_response, include_summaries=self.config.include_summaries
+            raw_response,
+            include_summaries=self.config.include_summaries,
+            include_chunks=self.config.include_chunks,
         )
         context_items, image_stats = build_memory_context(
             evidence,

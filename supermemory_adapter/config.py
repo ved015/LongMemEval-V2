@@ -79,6 +79,8 @@ class SupermemoryAdapterConfig:
     rerank: bool = False
     rewrite_query: bool = False
     include_summaries: bool = True
+    # Retain chunk evidence returned by normal searchMode="hybrid". This is an
+    # adapter normalization switch, not the deprecated V4 include.chunks flag.
     include_chunks: bool = True
     include_documents: bool = True
     include_related_memories: bool = False
@@ -93,10 +95,10 @@ class SupermemoryAdapterConfig:
     poll_interval_max_seconds: float = 15.0
     stabilization_seconds: float = 0.0
     max_document_chars: int = 200_000
-    # Supermemory processing mode: "instant" processes each document on its
-    # own immediately (deterministic, causally scoped via filterByMetadata);
-    # "dynamic" lets the service group related documents, which is
-    # timing-dependent. The benchmark defaults to "instant".
+    # Benchmark ingestion is locked to "instant": it processes each document
+    # independently and makes the causal filter deterministic. The API's
+    # dynamic mode has a separate dreamingStatus lifecycle and timing-dependent
+    # grouping, so it is intentionally rejected for scored runs.
     dreaming: str = "instant"
     # Memory-extraction context filter for root documents (no declared
     # predecessor). "self" scopes the ingestion-time metadata filter to the
@@ -167,7 +169,11 @@ class SupermemoryAdapterConfig:
         )
         require(self.stabilization_seconds >= 0, "stabilization_seconds must be >= 0")
         require(self.max_document_chars >= 1000, "max_document_chars must be >= 1000")
-        require(self.dreaming in {"instant", "dynamic"}, "dreaming must be 'instant' or 'dynamic'")
+        require(
+            self.dreaming == "instant",
+            "LongMemEval-V2 benchmark runs require dreaming='instant'; "
+            "dynamic processing is timing-dependent and is not supported",
+        )
         require(
             self.root_filter_mode in {"self", "none"},
             "root_filter_mode must be 'self' or 'none'",

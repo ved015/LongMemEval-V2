@@ -11,6 +11,9 @@ from supermemory_adapter.checkpoint import CheckpointStore
 from supermemory_adapter.config import SupermemoryAdapterConfig, compute_run_identity
 from supermemory_adapter.retrieval import SearchRunner, normalize_results
 from supermemory_adapter.context import build_memory_context
+from supermemory_adapter.errors import ConfigurationError
+from supermemory_adapter.manifests import atomic_write_json, utc_now_iso
+from supermemory_adapter.preflight_gate import validate_preflight_gate
 
 from conftest import FakeSupermemoryClient, make_raw_trajectory
 
@@ -144,6 +147,9 @@ def test_search_runner_measures_and_caches(tmp_path: Path) -> None:
     assert not outcome1.cache_hit
     assert client.search_calls == 1
     assert outcome1.context_items
+    assert client.last_search_kwargs is not None
+    assert client.last_search_kwargs["search_mode"] == "hybrid"
+    assert "chunks" not in client.last_search_kwargs["include"]
     raw_artifact = json.loads((tmp_path / "queries" / "q1.raw.json").read_text())
     assert raw_artifact["raw_response"]["total"] == 3
     assert raw_artifact["duration_seconds"] >= 0
@@ -161,6 +167,58 @@ def test_search_runner_measures_and_caches(tmp_path: Path) -> None:
     runner.run(question_id="q1", query_text="a different question?")
     assert client.search_calls == 2
     store.close()
+
+
+def test_normalize_results_can_exclude_hybrid_chunks() -> None:
+    evidence, stats = normalize_results(
+        SAMPLE_RESPONSE,
+        include_summaries=True,
+        include_chunks=False,
+    )
+    assert [item.rank for item in evidence] == [0]
+    assert evidence[0].memory_text == "The settings page has a Timezone selector."
+    assert evidence[0].chunk_texts == ()
+    assert stats["chunks_total"] == 0
+
+
+def test_preflight_gate_matches_modern_hybrid_contract(tmp_path: Path) -> None:
+    gate_path = tmp_path / "preflight_artifacts" / "latest_passed.json"
+    report = {
+        "artifact_schema_version": 2,
+        "generated_at_utc": utc_now_iso(),
+        "base_url": "https://api.supermemory.ai",
+        "all_passed": True,
+        "search_contract": {
+            "search_mode": "hybrid",
+            "deprecated_include_chunks": False,
+            "standalone_chunks_expected": True,
+        },
+        "checks": [
+            {
+                "check": "search_limit_accepted",
+                "ok": True,
+                "requested_limit": 100,
+            }
+        ],
+    }
+    atomic_write_json(gate_path, report)
+    accepted = validate_preflight_gate(
+        repo_root=tmp_path,
+        base_url="https://api.supermemory.ai/",
+        required_search_limit=100,
+        max_age_hours=24,
+    )
+    assert accepted["all_passed"] is True
+
+    report["search_contract"]["deprecated_include_chunks"] = True
+    atomic_write_json(gate_path, report)
+    with pytest.raises(ConfigurationError, match="normal-hybrid"):
+        validate_preflight_gate(
+            repo_root=tmp_path,
+            base_url="https://api.supermemory.ai",
+            required_search_limit=100,
+            max_age_hours=24,
+        )
 
 
 def test_memory_backend_end_to_end(tmp_path: Path, monkeypatch) -> None:

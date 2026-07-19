@@ -13,7 +13,11 @@ from supermemory_adapter.config import (
     compute_run_identity,
 )
 from supermemory_adapter.document_plan import validate_document_plan
-from supermemory_adapter.errors import FingerprintMismatchError, IngestionFailedError
+from supermemory_adapter.errors import (
+    FingerprintMismatchError,
+    IngestionFailedError,
+    RetryBudgetExhaustedError,
+)
 from supermemory_adapter.ingestion import IngestionEngine, RunContext
 from supermemory_adapter.splitter import build_physical_plan
 
@@ -190,6 +194,39 @@ def test_ambiguous_timeout_retry_creates_no_duplicate(tmp_path, screenshot_dir) 
     engine.run_until_complete()
     # 3 states -> exactly 3 remote documents despite the ambiguous failure.
     assert len(client.documents) == 3
+    harness.close()
+
+
+def test_exhausted_ambiguous_post_is_reconciled_before_delete(
+    tmp_path, screenshot_dir
+) -> None:
+    class ExhaustedAfterStoreClient(FakeSupermemoryClient):
+        def add_document(self, **kwargs):  # noqa: ANN003,ANN201
+            try:
+                return super().add_document(**kwargs)
+            except Exception as exc:
+                raise RetryBudgetExhaustedError(
+                    "simulated exhausted POST responses", last_error=exc
+                ) from exc
+
+    client = ExhaustedAfterStoreClient(fail_upload_at=2, ambiguous=True)
+    harness = EngineHarness(
+        tmp_path,
+        screenshot_dir,
+        num_trajectories=1,
+        client=client,
+        config=make_config(trajectory_concurrency=1, max_upload_attempts=2),
+    )
+    with pytest.raises(IngestionFailedError):
+        harness.open().run_until_complete()
+    ambiguous_rows = harness.store.documents_with_status(("uploading",))
+    assert len(ambiguous_rows) == 1
+    harness.close()
+
+    client.fail_upload_at = None
+    harness.open().run_until_complete()
+    assert len(client.documents) == 3
+    assert client.delete_calls == 0
     harness.close()
 
 

@@ -389,6 +389,7 @@ class IngestionEngine:
             "elapsed_seconds": elapsed,
             "counters": self.store.counters(),
             "api_request_count": self.client.request_count,
+            "request_limiter": self.client.limiter_snapshot,
         }
         self.store.record_event("ingestion_completed", details={"elapsed_seconds": elapsed})
         self.store.update_run_status(self.run_context.run_id, "ingested")
@@ -556,8 +557,16 @@ class IngestionEngine:
             if current == "ready":
                 return
         if current == "failed":
-            self._retry_remote_failure(document_key, part)
-            current = "planned"
+            # A local ``failed`` row is not proof that the POST failed
+            # remotely. Reconcile by deterministic customId before deleting
+            # anything; only an explicit remote terminal failure is eligible
+            # for delete + fresh upload.
+            current = self._reconcile_single(document_key)
+            if current == "ready":
+                return
+            if current == "failed":
+                self._retry_remote_failure(document_key, part)
+                current = "planned"
         if current == "planned":
             self._upload_part(document_key, part)
         self._poll_until_ready(document_key, part)
@@ -629,11 +638,16 @@ class IngestionEngine:
                 dreaming=self.config.dreaming,
                 max_attempts=self.config.max_upload_attempts,
             )
-        except (PermanentAPIError, RetryBudgetExhaustedError) as exc:
+        except PermanentAPIError as exc:
             status_code = getattr(exc, "status_code", None)
             self.store.set_document_failed(
                 document_key, error=str(exc), http_status=status_code
             )
+            raise
+        except RetryBudgetExhaustedError:
+            # The POST may have landed even though every response was lost.
+            # Keep the durable state as ``uploading`` so the next resume first
+            # reconciles by customId instead of deleting or re-uploading.
             raise
         remote_id = str(response.get("id"))
         self.store.set_document_uploaded(

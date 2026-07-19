@@ -5,6 +5,19 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 METHOD="supermemory"
 
+if [[ -n "${PYTHON_BIN:-}" ]]; then
+  PYTHON_CMD="$PYTHON_BIN"
+elif command -v python >/dev/null 2>&1; then
+  PYTHON_CMD="$(command -v python)"
+elif [[ -x "$REPO_ROOT/.venv-dev/bin/python" ]]; then
+  PYTHON_CMD="$REPO_ROOT/.venv-dev/bin/python"
+elif command -v python3 >/dev/null 2>&1; then
+  PYTHON_CMD="$(command -v python3)"
+else
+  echo "No Python interpreter found; activate the official environment or set PYTHON_BIN" >&2
+  exit 2
+fi
+
 # Load .env.local (never committed) without overriding existing env vars.
 if [[ -f "$REPO_ROOT/.env.local" ]]; then
   set -a
@@ -25,6 +38,26 @@ if [[ -z "${SUPERMEMORY_APPROACH:-}" ]]; then
   echo "Missing SUPERMEMORY_APPROACH (name of a registered conversion approach)" >&2
   exit 2
 fi
+if [[ -z "${SUPERMEMORY_DATASET_REVISION:-}" || "${SUPERMEMORY_DATASET_REVISION}" == "unspecified" ]]; then
+  echo "Missing SUPERMEMORY_DATASET_REVISION (exact dataset snapshot/revision)" >&2
+  exit 2
+fi
+if [[ -z "${READER_BASE_URL:-}" || -z "${READER_MODEL:-}" ]]; then
+  echo "Missing READER_BASE_URL or READER_MODEL" >&2
+  exit 2
+fi
+READER_KEY_ENV_NAME="${READER_API_KEY_ENV:-READER_API_KEY}"
+if [[ -z "${!READER_KEY_ENV_NAME:-}" ]]; then
+  echo "Missing reader key in $READER_KEY_ENV_NAME" >&2
+  exit 2
+fi
+EVALUATOR_KEY_ENV_NAME="${EVALUATOR_API_KEY_ENV:-OPENAI_API_KEY}"
+if [[ -z "${!EVALUATOR_KEY_ENV_NAME:-}" ]]; then
+  echo "Missing evaluator key in $EVALUATOR_KEY_ENV_NAME" >&2
+  exit 2
+fi
+
+"$PYTHON_CMD" "$REPO_ROOT/scripts/verify_supermemory_preflight.py"
 
 for arg in "$@"; do
   case "$arg" in
@@ -37,19 +70,18 @@ done
 
 if [[ "$TIER_VALUE" == "medium" && "${SUPERMEMORY_CONFIRM_MEDIUM:-}" != "yes" ]]; then
   echo "Medium ingestion requires an explicit dry-run review first:" >&2
-  echo "  python scripts/supermemory_dry_run.py --data-root \"$DATA_ROOT_VALUE\" --tier medium --approach \"$SUPERMEMORY_APPROACH\"" >&2
+  echo "  $PYTHON_CMD scripts/supermemory_dry_run.py --data-root \"$DATA_ROOT_VALUE\" --tier medium --approach \"$SUPERMEMORY_APPROACH\"" >&2
   echo "Then re-run with SUPERMEMORY_CONFIRM_MEDIUM=yes" >&2
   exit 2
 fi
 
-# The two Small domains use separate containers and may run concurrently; the
-# process-wide request limiter inside each run protects the account. This
-# wrapper runs them sequentially by default for simpler operator output; use
-# SUPERMEMORY_PARALLEL_DOMAINS=yes to run both at once.
+# Domains run sequentially. Separate Python processes cannot share the
+# process-wide request limiter, so this wrapper does not offer unsafe
+# cross-process parallel domain ingestion.
 run_domain() {
   local domain="$1"
   shift
-  python "$REPO_ROOT/evaluation/run_eval.py" \
+  "$PYTHON_CMD" "$REPO_ROOT/evaluation/run_eval.py" \
     --method "$METHOD" \
     --data-root "$DATA_ROOT_VALUE" \
     --domain "$domain" \
@@ -59,22 +91,13 @@ run_domain() {
 }
 
 shift_args=("$@")
-if [[ "${SUPERMEMORY_PARALLEL_DOMAINS:-no}" == "yes" ]]; then
-  run_domain web "${shift_args[@]}" &
-  WEB_PID=$!
-  run_domain enterprise "${shift_args[@]}" &
-  ENT_PID=$!
-  wait "$WEB_PID"
-  wait "$ENT_PID"
-else
-  for domain in web enterprise; do
-    run_domain "$domain" "${shift_args[@]}"
-  done
-fi
+for domain in web enterprise; do
+  run_domain "$domain" "${shift_args[@]}"
+done
 
 echo
 echo "Combine domain metrics with:"
-echo "  python leaderboard/combine_aggregated_metrics.py \\"
+echo "  $PYTHON_CMD leaderboard/combine_aggregated_metrics.py \\"
 echo "    $OUTPUT_ROOT_VALUE/${METHOD}_enterprise_${TIER_VALUE}/aggregated_metrics.json \\"
 echo "    $OUTPUT_ROOT_VALUE/${METHOD}_web_${TIER_VALUE}/aggregated_metrics.json \\"
 echo "    -o $OUTPUT_ROOT_VALUE/${METHOD}_${TIER_VALUE}_combined_metrics.json"

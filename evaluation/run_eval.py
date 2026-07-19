@@ -16,6 +16,8 @@ from data.public_data import (  # noqa: E402
     materialize_runtime_questions,
     write_json,
 )
+from supermemory_adapter.config import SupermemoryAdapterConfig  # noqa: E402
+from supermemory_adapter.preflight_gate import validate_preflight_gate  # noqa: E402
 
 
 METHODS = {
@@ -60,7 +62,10 @@ def parse_args() -> argparse.Namespace:
 
     parser.add_argument("--reader-model", default=os.getenv("READER_MODEL", "Qwen/Qwen3.5-9B"))
     parser.add_argument("--reader-base-url", default=os.getenv("READER_BASE_URL", "http://localhost:8023/v1"))
-    parser.add_argument("--reader-api-key-env", default="OPENAI_API_KEY")
+    parser.add_argument(
+        "--reader-api-key-env",
+        default=os.getenv("READER_API_KEY_ENV", "READER_API_KEY"),
+    )
     parser.add_argument("--reader-temperature", type=float, default=float(os.getenv("READER_TEMPERATURE", "0.6")))
     parser.add_argument("--reader-top-p", type=float, default=float(os.getenv("READER_TOP_P", "0.95")))
     parser.add_argument("--reader-top-k", type=int, default=int(os.getenv("READER_TOP_K", "20")))
@@ -121,7 +126,11 @@ def parse_args() -> argparse.Namespace:
 
     parser.add_argument("--evaluator-model", default=os.getenv("EVALUATOR_MODEL", "gpt-5.2"))
     parser.add_argument("--evaluator-api-key-env", default=os.getenv("EVALUATOR_API_KEY_ENV", "OPENAI_API_KEY"))
-    parser.add_argument("--evaluator-reasoning-effort", choices=["low", "medium", "high"], default="medium")
+    parser.add_argument(
+        "--evaluator-reasoning-effort",
+        choices=["low", "medium", "high"],
+        default=os.getenv("EVALUATOR_REASONING_EFFORT", "medium"),
+    )
     parser.add_argument("--evaluator-max-completion-tokens", type=int, default=4096)
 
     parser.add_argument("--prompt-build-max-workers", type=int, default=1)
@@ -185,6 +194,11 @@ def build_supermemory_config(args: argparse.Namespace) -> dict[str, object]:
         raise RuntimeError(
             "The supermemory method requires an approach name. Set "
             "SUPERMEMORY_APPROACH or pass --supermemory-approach."
+        )
+    if args.supermemory_dataset_revision == "unspecified":
+        raise RuntimeError(
+            "The supermemory method requires SUPERMEMORY_DATASET_REVISION to "
+            "identify the exact dataset snapshot."
         )
     memory_params: dict[str, object] = {
         "approach": args.supermemory_approach.strip(),
@@ -311,6 +325,31 @@ def main() -> None:
         output_path=runtime_dir / "haystack.json",
     )
     memory_config = build_memory_config(args, data_root)
+    if args.method == "supermemory":
+        adapter_params = dict(memory_config["memory_params"])
+        adapter_params.pop("tier", None)
+        adapter_params.pop("domain", None)
+        adapter_config = SupermemoryAdapterConfig.from_memory_params(adapter_params)
+        adapter_config.resolve_api_key()
+        if not args.reader_base_url or not args.reader_model:
+            raise RuntimeError("Supermemory evaluation requires reader base URL and model")
+        if not os.getenv(args.reader_api_key_env):
+            raise RuntimeError(
+                f"Missing reader key in environment variable {args.reader_api_key_env}"
+            )
+        if not os.getenv(args.evaluator_api_key_env):
+            raise RuntimeError(
+                "Missing evaluator key in environment variable "
+                f"{args.evaluator_api_key_env}"
+            )
+        validate_preflight_gate(
+            repo_root=REPO_ROOT,
+            base_url=adapter_config.resolve_base_url(),
+            required_search_limit=adapter_config.search_limit,
+            max_age_hours=float(
+                os.getenv("SUPERMEMORY_PREFLIGHT_MAX_AGE_HOURS", "24")
+            ),
+        )
     memory_config_path = runtime_dir / "memory_config.json"
     write_json(memory_config_path, memory_config)
 

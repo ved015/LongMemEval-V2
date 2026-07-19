@@ -232,6 +232,11 @@ class SupermemoryClient:
     def request_count(self) -> int:
         return self._request_count
 
+    @property
+    def limiter_snapshot(self) -> dict[str, Any]:
+        """Observed request-concurrency and pressure counters for artifacts."""
+        return self._limiter.snapshot()
+
     def close(self) -> None:
         self._client.close()
 
