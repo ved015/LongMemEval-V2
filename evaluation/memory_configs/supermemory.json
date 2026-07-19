@@ -1,0 +1,29 @@
+{
+  "memory_type": "supermemory",
+  "memory_params": {
+    "approach": "REPLACE_WITH_REGISTERED_APPROACH_NAME",
+    "tier": "small",
+    "domain": "enterprise",
+    "dataset_revision": "unspecified",
+    "container_prefix": "lme-v2",
+    "trajectory_concurrency": 4,
+    "document_concurrency_per_trajectory": 1,
+    "max_in_flight_requests": 16,
+    "search_mode": "hybrid",
+    "search_limit": 100,
+    "search_threshold": 0.3,
+    "rerank": false,
+    "rewrite_query": false,
+    "include_summaries": true,
+    "include_chunks": true,
+    "include_documents": true,
+    "include_retrieved_state_images": true,
+    "max_upload_attempts": 8,
+    "indexing_timeout_seconds": 1800.0,
+    "stabilization_seconds": 0.0,
+    "dreaming": "instant",
+    "root_filter_mode": "self",
+    "checkpoint_backend": "sqlite",
+    "resume": true
+  }
+}

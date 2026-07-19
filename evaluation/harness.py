@@ -66,6 +66,7 @@ NONSHARED_PARALLEL_MEMORY_TYPES = {
     "agentrunbook_c_v2",
     "agentrunbook_r",
     "rag",
+    "supermemory",
 }
 DOMAIN_SYSTEM_PROMPTS = {
     "web": (
@@ -275,6 +276,7 @@ def inject_runtime_memory_params(
         "codex",
         "agentrunbook_c",
         "agentrunbook_c_v2",
+        "supermemory",
     }:
         return runtime_config
 
@@ -888,9 +890,51 @@ async def call_reader_model_async(
     return text, extract_usage_dict(response)
 
 
+def reader_prompt_signature(args: argparse.Namespace, row: dict[str, Any]) -> str:
+    """Stable signature binding a cached reader output to its exact prompt."""
+    import hashlib
+
+    payload = json.dumps(
+        {
+            "model": args.model,
+            "prompt_messages": row["prompt_messages"],
+            "max_completion_tokens": args.max_completion_tokens,
+            "reasoning_effort": args.reasoning_effort,
+            "temperature": args.temperature,
+            "top_p": args.top_p,
+            "top_k": args.top_k,
+            "presence_penalty": args.presence_penalty,
+            "repetition_penalty": args.repetition_penalty,
+            "reader_enable_thinking": args.reader_enable_thinking,
+        },
+        sort_keys=True,
+        ensure_ascii=True,
+    )
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
+def load_reader_output_cache(cache_path: Path) -> dict[str, dict[str, Any]]:
+    """Load per-question reader outputs persisted by a previous attempt."""
+    cache: dict[str, dict[str, Any]] = {}
+    if not cache_path.exists():
+        return cache
+    for line in cache_path.read_text(encoding="utf-8").splitlines():
+        stripped = line.strip()
+        if not stripped:
+            continue
+        try:
+            record = json.loads(stripped)
+        except json.JSONDecodeError:
+            continue  # ignore a torn final line from an interrupted process
+        if isinstance(record, dict) and isinstance(record.get("question_id"), str):
+            cache[record["question_id"]] = record
+    return cache
+
+
 async def generate_all_reader_outputs(
     args: argparse.Namespace,
     prompt_rows: list[dict[str, Any]],
+    output_dir: Path | None = None,
 ) -> dict[str, dict[str, Any]]:
     require(
         args.reader_max_concurrent_requests > 0,
@@ -899,7 +943,21 @@ async def generate_all_reader_outputs(
     client = create_async_client(args.base_url, args.api_key_env, args.api_key_file)
     semaphore = asyncio.Semaphore(args.reader_max_concurrent_requests)
 
+    # Per-question resume: each successful reader response is flushed to disk
+    # immediately and reused on rerun when its prompt signature still matches.
+    cache_path = output_dir / "reader_outputs.jsonl" if output_dir is not None else None
+    cached_records = load_reader_output_cache(cache_path) if cache_path else {}
+    cache_fp = cache_path.open("a", encoding="utf-8") if cache_path else None
+
     async def run_one(row: dict[str, Any]) -> tuple[str, dict[str, Any]]:
+        prompt_hash = reader_prompt_signature(args, row)
+        cached = cached_records.get(row["question_id"])
+        if (
+            cached is not None
+            and cached.get("prompt_hash") == prompt_hash
+            and isinstance(cached.get("output"), dict)
+        ):
+            return row["question_id"], cached["output"]
         async with semaphore:
             try:
                 response_raw, usage = await call_reader_model_async(client, args, row["messages"])
@@ -913,20 +971,40 @@ async def generate_all_reader_outputs(
                 response_raw = ""
                 usage = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
         parsed_answer = extract_boxed_answer(response_raw)
-        return row["question_id"], {
+        output = {
             "response_raw": response_raw,
             "response_parsed_boxed": parsed_answer,
             "is_unknown": is_unknown(parsed_answer),
             "usage": usage,
         }
+        if cache_fp is not None:
+            cache_fp.write(
+                json.dumps(
+                    {
+                        "question_id": row["question_id"],
+                        "prompt_hash": prompt_hash,
+                        "model": args.model,
+                        "timestamp_utc": utc_now_iso(),
+                        "output": output,
+                    },
+                    ensure_ascii=True,
+                )
+                + "\n"
+            )
+            cache_fp.flush()
+        return row["question_id"], output
 
     tasks = [asyncio.create_task(run_one(row)) for row in prompt_rows]
     outputs: dict[str, dict[str, Any]] = {}
-    with tqdm(total=len(tasks), desc="Generating", unit="q") as progress:
-        for task in asyncio.as_completed(tasks):
-            question_id, output = await task
-            outputs[question_id] = output
-            progress.update(1)
+    try:
+        with tqdm(total=len(tasks), desc="Generating", unit="q") as progress:
+            for task in asyncio.as_completed(tasks):
+                question_id, output = await task
+                outputs[question_id] = output
+                progress.update(1)
+    finally:
+        if cache_fp is not None:
+            cache_fp.close()
 
     await client.close()
     return outputs
@@ -1009,6 +1087,51 @@ def make_eval_config(args: argparse.Namespace) -> dict[str, Any]:
         "evaluator_max_completion_tokens": args.evaluator_max_completion_tokens,
         "evaluator_timeout_seconds": args.evaluator_timeout_seconds,
     }
+
+
+def evaluation_cache_key(row: dict[str, Any], eval_config: dict[str, Any]) -> str:
+    """Cache key binding an evaluation to its prediction, reference answer,
+    evaluator spec, model, and reasoning effort (plan-style resume: an
+    evaluation is never reused if any of those changed)."""
+    import hashlib
+
+    payload = json.dumps(
+        {
+            "question_id": row["question_id"],
+            "eval_function": row["eval_function"],
+            "response_raw_sha256": hashlib.sha256(
+                str(row["response_raw"]).encode("utf-8")
+            ).hexdigest(),
+            "answer_gold_sha256": hashlib.sha256(
+                str(row["answer_gold"]).encode("utf-8")
+            ).hexdigest(),
+            "evaluator_model": eval_config.get("evaluator_model"),
+            "evaluator_reasoning_effort": eval_config.get("evaluator_reasoning_effort"),
+            "evaluator_max_completion_tokens": eval_config.get(
+                "evaluator_max_completion_tokens"
+            ),
+        },
+        sort_keys=True,
+        ensure_ascii=True,
+    )
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
+def load_evaluation_cache(cache_path: Path) -> dict[str, bool]:
+    cache: dict[str, bool] = {}
+    if not cache_path.exists():
+        return cache
+    for line in cache_path.read_text(encoding="utf-8").splitlines():
+        stripped = line.strip()
+        if not stripped:
+            continue
+        try:
+            record = json.loads(stripped)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(record, dict) and isinstance(record.get("key"), str):
+            cache[record["key"]] = bool(record.get("score_bool"))
+    return cache
 
 
 def score_prediction(
@@ -1343,7 +1466,9 @@ def main() -> None:
         },
     )
 
-    outputs_by_question_id = asyncio.run(generate_all_reader_outputs(args, prompt_rows))
+    outputs_by_question_id = asyncio.run(
+        generate_all_reader_outputs(args, prompt_rows, output_dir)
+    )
 
     per_question_path = output_dir / "per_question.jsonl"
     records: list[dict[str, Any]] = []
@@ -1358,8 +1483,13 @@ def main() -> None:
     memory_query_durations: list[float] = []
     memory_post_query_durations: list[float] = []
 
-    # pass 3: score outputs sequentially
-    with per_question_path.open("w", encoding="utf-8") as fp:
+    # pass 3: score outputs sequentially, caching each evaluation so LLM-judge
+    # calls resume instead of rerunning after an interruption.
+    evaluation_cache_path = output_dir / "evaluation_cache.jsonl"
+    evaluation_cache = load_evaluation_cache(evaluation_cache_path)
+    with per_question_path.open("w", encoding="utf-8") as fp, evaluation_cache_path.open(
+        "a", encoding="utf-8"
+    ) as eval_cache_fp:
         for row in tqdm(prompt_rows, desc="Scoring", unit="q"):
             qid = row["question_id"]
             output = outputs_by_question_id[qid]
@@ -1370,7 +1500,25 @@ def main() -> None:
                 "is_unknown": output["is_unknown"],
                 "usage": output["usage"],
             }
-            score_bool, _, _ = score_prediction(row, eval_config)
+            cache_key = evaluation_cache_key(row, eval_config)
+            if cache_key in evaluation_cache:
+                score_bool = evaluation_cache[cache_key]
+            else:
+                score_bool, _, _ = score_prediction(row, eval_config)
+                eval_cache_fp.write(
+                    json.dumps(
+                        {
+                            "key": cache_key,
+                            "question_id": qid,
+                            "eval_function": row["eval_function"],
+                            "score_bool": score_bool,
+                            "timestamp_utc": utc_now_iso(),
+                        },
+                        ensure_ascii=True,
+                    )
+                    + "\n"
+                )
+                eval_cache_fp.flush()
 
             record = {
                 "index": row["index"],

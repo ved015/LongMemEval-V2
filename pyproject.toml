@@ -24,7 +24,13 @@ torch = [
 ]
 
 [tool.setuptools]
-packages = ["data", "evaluation", "memory_modules"]
+packages = [
+  "data",
+  "evaluation",
+  "memory_modules",
+  "supermemory_adapter",
+  "supermemory_adapter.approaches",
+]
 
 [tool.setuptools.package-data]
 memory_modules = ["assets/agentrunbook_c/INSTRUCTION.md", "assets/agentrunbook_c/scripts/*.py"]

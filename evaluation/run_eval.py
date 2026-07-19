@@ -26,6 +26,7 @@ METHODS = {
     "codex",
     "agentrunbook_c",
     "agentrunbook_c_v2",
+    "supermemory",
 }
 
 OPENAI_SDK_TIMEOUT_SECONDS_BY_REASONING_EFFORT = {
@@ -98,6 +99,26 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--openai-sdk-tool-timeout-seconds", type=float, default=float(os.getenv("OPENAI_SDK_TOOL_TIMEOUT_SECONDS", "30")))
     parser.add_argument("--openai-sdk-max-tool-output-chars", type=int, default=int(os.getenv("OPENAI_SDK_MAX_TOOL_OUTPUT_CHARS", "1048576")))
 
+    parser.add_argument(
+        "--supermemory-approach",
+        default=os.getenv("SUPERMEMORY_APPROACH", ""),
+        help="Registered trajectory-to-document conversion approach name",
+    )
+    parser.add_argument(
+        "--supermemory-config-json",
+        default=os.getenv("SUPERMEMORY_CONFIG_JSON", None),
+        help=(
+            "Optional path to a JSON object of extra supermemory memory_params "
+            "overrides (concurrency, search settings, ...). Keys must be valid "
+            "SupermemoryAdapterConfig fields."
+        ),
+    )
+    parser.add_argument(
+        "--supermemory-dataset-revision",
+        default=os.getenv("SUPERMEMORY_DATASET_REVISION", "unspecified"),
+        help="Dataset repository revision or snapshot SHA to record in the run fingerprint",
+    )
+
     parser.add_argument("--evaluator-model", default=os.getenv("EVALUATOR_MODEL", "gpt-5.2"))
     parser.add_argument("--evaluator-api-key-env", default=os.getenv("EVALUATOR_API_KEY_ENV", "OPENAI_API_KEY"))
     parser.add_argument("--evaluator-reasoning-effort", choices=["low", "medium", "high"], default="medium")
@@ -159,7 +180,36 @@ def openai_sdk_timeout_seconds(args: argparse.Namespace) -> float:
     return OPENAI_SDK_TIMEOUT_SECONDS_BY_REASONING_EFFORT[reasoning_effort]
 
 
+def build_supermemory_config(args: argparse.Namespace) -> dict[str, object]:
+    if not args.supermemory_approach.strip():
+        raise RuntimeError(
+            "The supermemory method requires an approach name. Set "
+            "SUPERMEMORY_APPROACH or pass --supermemory-approach."
+        )
+    memory_params: dict[str, object] = {
+        "approach": args.supermemory_approach.strip(),
+        "dataset_revision": args.supermemory_dataset_revision,
+        "tier": args.tier,
+        "domain": args.domain,
+    }
+    if args.supermemory_config_json:
+        overrides_path = Path(args.supermemory_config_json)
+        if not overrides_path.exists():
+            raise RuntimeError(
+                f"Missing supermemory config overrides file: {overrides_path}"
+            )
+        overrides = json.loads(overrides_path.read_text(encoding="utf-8"))
+        if not isinstance(overrides, dict):
+            raise RuntimeError("--supermemory-config-json must contain a JSON object")
+        for key in ("tier", "domain"):
+            overrides.pop(key, None)
+        memory_params.update(overrides)
+    return {"memory_type": "supermemory", "memory_params": memory_params}
+
+
 def build_memory_config(args: argparse.Namespace, data_root: Path) -> dict[str, object]:
+    if args.method == "supermemory":
+        return build_supermemory_config(args)
     if args.method == "no_retrieval":
         return {"memory_type": "no_retrieval", "memory_params": {}}
     if args.method in {"rag_query_to_slice", "rag_query_to_slice_notes"}:

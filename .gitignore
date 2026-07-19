@@ -223,3 +223,13 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Supermemory adapter (feat/supermemory-backend)
+.env.local
+.env.*.local
+.venv-dev/
+supermemory_runs/
+*.sqlite3
+*.sqlite3-wal
+*.sqlite3-shm
+preflight_artifacts/

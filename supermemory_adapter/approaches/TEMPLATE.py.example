@@ -1,0 +1,80 @@
+# Template for a trajectory-to-document conversion approach.
+#
+# Copy to supermemory_adapter/approaches/<your_approach_name>.py and edit.
+# The registry auto-discovers any module in this package (filenames starting
+# with "_" and this .example file are ignored). No ingestion-engine changes
+# are needed. Bump `version` on ANY behavior change: the approach version and
+# module source hash are part of the run fingerprint and container identity.
+#
+# An approach MUST NOT: make network requests, know API keys or container
+# tags, poll indexing status, retry, write checkpoints, search, or call the
+# reader/evaluator. It converts one trajectory into a deterministic
+# DocumentPlan — nothing else. Any summarization/filtering it performs is part
+# of its declared, named behavior (declare it in declared_invariants()).
+
+from __future__ import annotations
+
+from typing import Any, Mapping
+
+from . import register_approach
+from .base import ApproachContext, DocumentPlan, DocumentSpec, TrajectoryConversionApproach
+
+
+@register_approach
+class ExampleStateByStateApproach(TrajectoryConversionApproach):
+    """One document per trajectory state, causally chained in order."""
+
+    name = "example_state_by_state"   # unique registry key; used in config
+    version = 1                       # bump on any behavior change
+
+    def plan(
+        self,
+        trajectory: Mapping[str, Any],
+        context: ApproachContext,
+    ) -> DocumentPlan:
+        simplified = context.simplified_trajectory
+        states = simplified["states"]
+        documents: list[DocumentSpec] = []
+        previous_id: str | None = None
+        for state in states:
+            state_index = int(state["state_index"])
+            logical_id = f"state-{state_index:04d}"
+            content = (
+                f"Goal: {simplified['goal']}\n"
+                f"URL: {state['url']}\n"
+                f"Action: {state.get('action') or '(none)'}\n"
+                f"Thoughts: {state.get('thoughts') or '(none)'}\n\n"
+                f"{state['text']}"
+            )
+            documents.append(
+                DocumentSpec(
+                    logical_document_id=logical_id,
+                    content=content,
+                    depends_on=(previous_id,) if previous_id else (),
+                    document_type="state",
+                    state_index=state_index,
+                    step=int(state["step"]),
+                    screenshot_path=(
+                        context.screenshot_paths[state_index]
+                        if state_index < len(context.screenshot_paths)
+                        else None
+                    ),
+                )
+            )
+            previous_id = logical_id
+        return DocumentPlan(
+            trajectory_id=context.trajectory_id,
+            documents=tuple(documents),
+            declared_invariants=(
+                "one document per state, ordered by state_index",
+                "each document depends only on the previous state document",
+                "raw state text is preserved verbatim (no summarization)",
+            ),
+        )
+
+    def declared_invariants(self) -> tuple[str, ...]:
+        return (
+            "one document per state, ordered by state_index",
+            "each document depends only on the previous state document",
+            "raw state text is preserved verbatim (no summarization)",
+        )
