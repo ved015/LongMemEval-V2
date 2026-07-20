@@ -3,8 +3,9 @@
 Endpoints pinned against the live API surface (plan section 18):
 
 - ``POST /v3/documents``            raw document ingestion (customId upsert)
+- ``POST /v3/documents/batch``      raw batch ingestion (up to 600 documents)
 - ``GET  /v3/documents/{id}``       document + workflow status (id or customId)
-- ``POST /v3/documents/by-ids``     documents with memory entries (by customId)
+- ``POST /v3/documents/documents/by-ids`` documents with memory entries (by customId)
 - ``POST /v4/search``               V4 search (hybrid / memories)
 - ``DELETE /v3/documents/{id}``     preflight cleanup only
 
@@ -128,6 +129,44 @@ class SupermemoryClient:
             )
         return payload
 
+    def add_documents_batch(
+        self,
+        *,
+        documents: Sequence[Mapping[str, Any]],
+        container_tag: str,
+        dreaming: str | None = None,
+        max_attempts: int | None = None,
+    ) -> dict[str, Any]:
+        """Upload one trajectory's document parts in a single request.
+
+        Every item carries its own deterministic customId, metadata, and
+        optional ingestion-context filter. The endpoint schedules processing;
+        callers must still poll every returned document to terminal readiness.
+        """
+        if not documents:
+            raise PermanentAPIError("add_documents_batch requires documents")
+        body: dict[str, Any] = {
+            "documents": [dict(document) for document in documents],
+            "containerTag": container_tag,
+        }
+        if dreaming:
+            body["dreaming"] = dreaming
+        status, payload = self._request(
+            "POST",
+            "/v3/documents/batch",
+            json_body=body,
+            max_attempts=max_attempts,
+            op="add_documents_batch",
+        )
+        if not isinstance(payload, dict) or not isinstance(payload.get("results"), list):
+            raise PermanentAPIError(
+                "add_documents_batch returned an unexpected body "
+                f"(HTTP {status}): "
+                f"{body_snippet(json.dumps(payload) if payload is not None else None)}",
+                status_code=status,
+            )
+        return payload
+
     def get_document(self, doc_id_or_custom_id: str) -> dict[str, Any] | None:
         """Fetch one document (with workflow status). ``None`` when absent."""
         try:
@@ -162,7 +201,7 @@ class SupermemoryClient:
             body["containerTags"] = [container_tag]
         _, payload = self._request(
             "POST",
-            "/v3/documents/by-ids",
+            "/v3/documents/documents/by-ids",
             json_body=body,
             op="list_documents_by_ids",
         )

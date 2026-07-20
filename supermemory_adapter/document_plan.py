@@ -41,6 +41,8 @@ class ValidatedPlan:
     trajectory_id: str
     plan_hash: str
     documents: tuple[ValidatedDocument, ...]
+    batch_upload: bool
+    context_from_previous_trajectory: bool
     declared_invariants: tuple[str, ...]
 
 
@@ -147,6 +149,18 @@ def validate_document_plan(
         )
     if not plan.documents:
         _fail(trajectory_id, "plan contains no documents")
+    if not isinstance(plan.batch_upload, bool):
+        _fail(trajectory_id, "plan.batch_upload must be a boolean")
+    if not isinstance(plan.context_from_previous_trajectory, bool):
+        _fail(
+            trajectory_id,
+            "plan.context_from_previous_trajectory must be a boolean",
+        )
+    if plan.batch_upload and any(doc.depends_on for doc in plan.documents):
+        _fail(
+            trajectory_id,
+            "batch-upload plans cannot declare intra-trajectory document dependencies",
+        )
 
     # Unique, well-formed logical IDs
     seen_ids: set[str] = set()
@@ -253,6 +267,8 @@ def validate_document_plan(
         trajectory_id=trajectory_id,
         plan_hash=stable_hash(plan.canonical_payload()),
         documents=tuple(validated_documents),
+        batch_upload=plan.batch_upload,
+        context_from_previous_trajectory=plan.context_from_previous_trajectory,
         declared_invariants=tuple(plan.declared_invariants)
         or tuple(approach.declared_invariants()),
     )

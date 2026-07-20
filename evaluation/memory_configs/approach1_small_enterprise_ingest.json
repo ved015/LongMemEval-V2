@@ -1,0 +1,6 @@
+{
+  "container_tag_override": "lme_small_approach1_full_haystack",
+  "trajectory_concurrency": 20,
+  "document_concurrency_per_trajectory": 1,
+  "max_in_flight_requests": 20
+}

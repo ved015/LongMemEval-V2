@@ -91,6 +91,8 @@ class PhysicalPlan:
     plan_hash: str
     parts: tuple[PhysicalPart, ...]
     split_records: tuple[dict[str, Any], ...]
+    batch_upload: bool
+    context_from_previous_trajectory: bool
     declared_invariants: tuple[str, ...]
 
     @property
@@ -116,6 +118,12 @@ def build_physical_plan(
     for doc in validated.documents:
         pieces = split_content(doc.spec.content, max_document_chars)
         part_count = len(pieces)
+        if validated.batch_upload and part_count > 1:
+            raise SplitterError(
+                f"[trajectory {validated.trajectory_id}] "
+                f"{doc.spec.logical_document_id}: trajectory-batch approaches "
+                "require one physical part per logical document"
+            )
         if part_count > 1:
             reassembled = "".join(pieces)
             if reassembled != doc.spec.content or sha256_hex(reassembled) != doc.content_hash:
@@ -183,5 +191,7 @@ def build_physical_plan(
         plan_hash=validated.plan_hash,
         parts=tuple(parts),
         split_records=tuple(split_records),
+        batch_upload=validated.batch_upload,
+        context_from_previous_trajectory=validated.context_from_previous_trajectory,
         declared_invariants=validated.declared_invariants,
     )

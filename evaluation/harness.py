@@ -59,6 +59,7 @@ COMBINED_ABSTENTION_CATEGORY_PAIRS = {
 }
 LLM_EVAL_FUNCTIONS = {"llm_abstention_checker", "llm_gotchas_checker"}
 OPENAI_MAX_RETRIES = 10
+READER_MALFORMED_RESPONSE_MAX_ATTEMPTS = 5
 MEMORY_CONTEXT_PROCESSOR_LOCAL = threading.local()
 NONSHARED_PARALLEL_MEMORY_TYPES = {
     "codex",
@@ -157,6 +158,15 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--api-key-file", default=None)
     parser.add_argument("--max-completion-tokens", type=int, default=20000)
     parser.add_argument("--memory-context-max-tokens", type=int, default=200000)
+    parser.add_argument(
+        "--memory-search-limit",
+        type=int,
+        default=None,
+        help=(
+            "Optional retrieval-only result limit. For Supermemory this "
+            "overrides V4 search limit without changing the saved ingestion state."
+        ),
+    )
     parser.add_argument("--prompt-build-max-workers", type=int, default=1)
     parser.add_argument(
         "--shuffle-questions-seed",
@@ -743,6 +753,7 @@ def build_prompt_row_with_per_question_memory(
     memory_context_max_tokens: int,
     reader_temperature: float | None,
     reader_top_p: float | None,
+    memory_search_limit: int | None,
     cancel_event: threading.Event | None,
 ) -> dict[str, Any]:
     question_id = item["question_id"]
@@ -769,6 +780,7 @@ def build_prompt_row_with_per_question_memory(
         query_trace_dir=query_trace_dir,
         generation_temperature=reader_temperature,
         generation_top_p=reader_top_p,
+        search_limit=memory_search_limit,
         cancel_event=cancel_event,
     )
     for insert_index, traj_id in enumerate(haystack_ids, start=1):
@@ -839,7 +851,13 @@ def build_extra_body(args: argparse.Namespace) -> dict[str, Any] | None:
         extra_body["top_k"] = args.top_k
     if args.repetition_penalty is not None:
         extra_body["repetition_penalty"] = args.repetition_penalty
-    if args.base_url and args.model == "Qwen/Qwen3.5-9B" and not args.reader_enable_thinking:
+    is_openrouter = "openrouter.ai" in str(args.base_url or "").casefold()
+    if is_openrouter:
+        # OpenRouter exposes reasoning controls at the top level. ``extra_body``
+        # is merged into the OpenAI-compatible request without changing the
+        # official reader prompt or decoding configuration.
+        extra_body["reasoning"] = {"enabled": bool(args.reader_enable_thinking)}
+    elif args.base_url and args.model == "Qwen/Qwen3.5-9B" and not args.reader_enable_thinking:
         extra_body["chat_template_kwargs"] = {"enable_thinking": False}
     return extra_body or None
 
@@ -885,10 +903,42 @@ async def call_reader_model_async(
     args: argparse.Namespace,
     messages: list[dict[str, Any]],
 ) -> tuple[str, dict[str, int]]:
-    response = await client.chat.completions.create(**build_reader_request(args, messages))
-    text = extract_text_from_response_message(response.choices[0].message)
-    require(text != "", "Model returned empty text")
-    return text, extract_usage_dict(response)
+    request = build_reader_request(args, messages)
+    failure_reason = ""
+
+    # Providers can occasionally return HTTP 200 with a malformed completion
+    # (for example, OpenRouter may return choices=null). The OpenAI SDK retries
+    # transport and HTTP failures, but it cannot recognize this as retryable.
+    for attempt in range(1, READER_MALFORMED_RESPONSE_MAX_ATTEMPTS + 1):
+        response = await client.chat.completions.create(**request)
+        choices = getattr(response, "choices", None)
+        if choices:
+            message = getattr(choices[0], "message", None)
+            if message is not None:
+                text = extract_text_from_response_message(message)
+                if text != "":
+                    return text, extract_usage_dict(response)
+                failure_reason = "empty response text"
+            else:
+                failure_reason = "first choice has no message"
+        else:
+            failure_reason = "response has no choices"
+
+        if attempt < READER_MALFORMED_RESPONSE_MAX_ATTEMPTS:
+            delay_seconds = min(2 ** (attempt - 1), 8) + random.uniform(0.0, 0.5)
+            print(
+                "Reader returned a malformed successful response "
+                f"({failure_reason}); retrying in {delay_seconds:.1f}s "
+                f"(attempt {attempt + 1}/{READER_MALFORMED_RESPONSE_MAX_ATTEMPTS}).",
+                file=sys.stderr,
+                flush=True,
+            )
+            await asyncio.sleep(delay_seconds)
+
+    raise RuntimeError(
+        "Reader returned malformed successful responses after "
+        f"{READER_MALFORMED_RESPONSE_MAX_ATTEMPTS} attempts: {failure_reason}"
+    )
 
 
 def reader_prompt_signature(args: argparse.Namespace, row: dict[str, Any]) -> str:
@@ -1201,10 +1251,30 @@ def main() -> None:
                 f"Refusing to overwrite existing memory workspace: {memory_workspace_root}",
             )
     if args.save_memory:
-        require(
-            not memory_state_dir.exists(),
-            f"Refusing to overwrite existing memory state: {memory_state_dir}",
-        )
+        if memory_state_dir.exists():
+            is_supermemory = memory_config_template["memory_type"] == "supermemory"
+            saved_adapter_state = (
+                memory_state_dir / "supermemory_state" / "adapter_state.json"
+            )
+            live_checkpoint = (
+                memory_workspace_root
+                / "shared"
+                / "supermemory_state"
+                / "checkpoint.sqlite3"
+            )
+            resumable_partial_save = (
+                is_supermemory
+                and live_checkpoint.exists()
+                and not saved_adapter_state.exists()
+            )
+            require(
+                resumable_partial_save,
+                f"Refusing to overwrite existing memory state: {memory_state_dir}",
+            )
+            print(
+                "Resuming Supermemory from its live checkpoint after an "
+                f"incomplete save: {live_checkpoint}"
+            )
 
     save_json(output_dir / "run_args.json", {**vars(args), "started_at_utc": utc_now_iso()})
 
@@ -1283,6 +1353,7 @@ def main() -> None:
                 query_trace_dir=output_dir / "query_traces",
                 generation_temperature=args.temperature,
                 generation_top_p=args.top_p,
+                search_limit=args.memory_search_limit,
                 cancel_event=prompt_build_cancel_event,
             )
         else:
@@ -1303,6 +1374,7 @@ def main() -> None:
                 query_trace_dir=output_dir / "query_traces",
                 generation_temperature=args.temperature,
                 generation_top_p=args.top_p,
+                search_limit=args.memory_search_limit,
                 cancel_event=prompt_build_cancel_event,
             )
             for traj_id in tqdm(shared_haystack_ids, desc="Building memory", unit="traj"):
@@ -1396,6 +1468,7 @@ def main() -> None:
                             memory_context_max_tokens=args.memory_context_max_tokens,
                             reader_temperature=args.temperature,
                             reader_top_p=args.top_p,
+                            memory_search_limit=args.memory_search_limit,
                             cancel_event=prompt_build_cancel_event,
                         ): item
                         for item in prepared_questions
@@ -1440,6 +1513,7 @@ def main() -> None:
                             memory_context_max_tokens=args.memory_context_max_tokens,
                             reader_temperature=args.temperature,
                             reader_top_p=args.top_p,
+                            memory_search_limit=args.memory_search_limit,
                             cancel_event=prompt_build_cancel_event,
                         )
                     )

@@ -6,10 +6,9 @@ approach version and source hash so the run fingerprint pins the exact
 conversion behavior. Unknown or duplicate names fail before any live
 ingestion starts.
 
-The concrete approach files are intentionally absent from this repository:
-their designs are supplied separately (see docs/SUPERMEMORY.md for the
-authoring guide). Dropping a new ``<approach_name>.py`` into this package is
-sufficient — no ingestion-engine changes are required.
+Concrete approach files self-register from this package. See
+``docs/SUPERMEMORY.md`` for the authoring contract and supported scheduling
+policies.
 """
 
 from __future__ import annotations
@@ -101,7 +100,7 @@ def get_approach(name: str) -> TrajectoryConversionApproach:
 
 
 def approach_source_hash(name: str) -> str:
-    """SHA-256 of the approach's defining module source file."""
+    """SHA-256 of the approach module and declared source dependencies."""
     discover_approaches()
     approach_cls = _REGISTRY.get(name)
     if approach_cls is None:
@@ -111,5 +110,14 @@ def approach_source_hash(name: str) -> str:
         raise ConfigurationError(
             f"Cannot locate source file for approach {name!r}"
         )
-    source = Path(module.__file__).read_bytes()
-    return sha256_hex(source)
+    module_names = (module.__name__, *approach_cls.source_dependency_modules)
+    sources: list[bytes] = []
+    for module_name in module_names:
+        dependency = importlib.import_module(module_name)
+        path = getattr(dependency, "__file__", None)
+        if not path:
+            raise ConfigurationError(
+                f"Cannot locate source file for approach dependency {module_name!r}"
+            )
+        sources.extend((module_name.encode("utf-8"), b"\0", Path(path).read_bytes(), b"\0"))
+    return sha256_hex(b"".join(sources))

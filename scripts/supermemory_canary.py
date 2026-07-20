@@ -48,6 +48,11 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--approach", default=os.getenv("SUPERMEMORY_APPROACH"))
     parser.add_argument("--config-json", default=os.getenv("SUPERMEMORY_CONFIG_JSON"))
     parser.add_argument(
+        "--container-tag",
+        default=None,
+        help="Exact fresh Supermemory container tag for this one-trajectory run",
+    )
+    parser.add_argument(
         "--dataset-revision",
         default=os.getenv("SUPERMEMORY_DATASET_REVISION", "unspecified"),
     )
@@ -116,16 +121,17 @@ def main() -> None:
         if not isinstance(payload, dict):
             raise SystemExit("--config-json must contain a JSON object")
         overrides = payload
-    config = SupermemoryAdapterConfig.from_memory_params(
-        {
-            **overrides,
-            "approach": args.approach,
-            "dataset_revision": args.dataset_revision,
-            # Never share a remote namespace with an official benchmark run,
-            # even if a future tier happens to contain this exact haystack.
-            "container_prefix": "lme-v2-canary",
-        }
-    )
+    config_params = {
+        **overrides,
+        "approach": args.approach,
+        "dataset_revision": args.dataset_revision,
+        # Never share a remote namespace with an official benchmark run,
+        # even if a future tier happens to contain this exact haystack.
+        "container_prefix": "lme-v2-canary",
+    }
+    if args.container_tag:
+        config_params["container_tag_override"] = args.container_tag
+    config = SupermemoryAdapterConfig.from_memory_params(config_params)
     validate_preflight_gate(
         repo_root=REPO_ROOT,
         base_url=config.resolve_base_url(),

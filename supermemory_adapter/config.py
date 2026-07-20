@@ -64,6 +64,11 @@ class SupermemoryAdapterConfig:
     approach: str = ""
     approach_version: int | None = None  # optional pin; checked if set
     container_prefix: str = "lme-v2"
+    # Optional exact operator-selected namespace. When omitted, the adapter
+    # derives a deterministic tag from the prefix, tier, domain, haystack, and
+    # config hashes. The override participates in the run fingerprint so a
+    # fresh named container cannot reuse customIds from another namespace.
+    container_tag_override: str | None = None
     dataset_revision: str = "unspecified"
 
     # Concurrency (plan section 11.1). The defaults are placeholders; freeze
@@ -150,6 +155,16 @@ class SupermemoryAdapterConfig:
             bool(VALID_IDENTIFIER_PATTERN.match(self.container_prefix)),
             "container_prefix must match [a-zA-Z0-9_:-]+",
         )
+        if self.container_tag_override is not None:
+            require(
+                isinstance(self.container_tag_override, str)
+                and bool(VALID_IDENTIFIER_PATTERN.match(self.container_tag_override)),
+                "container_tag_override must match [a-zA-Z0-9_:-]+",
+            )
+            require(
+                len(self.container_tag_override) <= MAX_IDENTIFIER_LENGTH,
+                f"container_tag_override must be <= {MAX_IDENTIFIER_LENGTH} characters",
+            )
         require(self.trajectory_concurrency >= 1, "trajectory_concurrency must be >= 1")
         require(
             self.document_concurrency_per_trajectory >= 1,
@@ -333,6 +348,10 @@ def run_fingerprint_payload(
         "adapter_schema_version": config.adapter_schema_version,
         "upstream_commit": upstream_commit or UPSTREAM_PINNED_COMMIT,
         "repo_commit": resolved_repo_commit,
+        "container_namespace": {
+            "prefix": config.container_prefix,
+            "override": config.container_tag_override,
+        },
         "dataset_revision": config.dataset_revision,
         "tier": tier,
         "domain": domain,
@@ -377,7 +396,7 @@ def compute_run_identity(
     config_payload = {k: v for k, v in payload.items() if k != "ordered_trajectory_ids"}
     config_hash = stable_hash(config_payload)
     hh = haystack_hash(ordered_trajectory_ids)
-    container = container_tag(
+    container = config.container_tag_override or container_tag(
         prefix=config.container_prefix,
         tier=tier,
         domain=domain,

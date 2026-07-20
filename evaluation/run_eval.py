@@ -59,6 +59,16 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--output-dir", required=True)
     parser.add_argument("--limit", type=int, default=None, help="Run only the first N selected questions")
     parser.add_argument("--question-ids", nargs="*", default=None, help="Optional question ids, space or comma separated")
+    parser.add_argument(
+        "--save-memory",
+        action="store_true",
+        help="Save the built memory state to output_dir/memory_state",
+    )
+    parser.add_argument(
+        "--skip-evaluation",
+        action="store_true",
+        help="Build and save shared memory, then stop before retrieval and evaluation",
+    )
 
     parser.add_argument("--reader-model", default=os.getenv("READER_MODEL", "Qwen/Qwen3.5-9B"))
     parser.add_argument("--reader-base-url", default=os.getenv("READER_BASE_URL", "http://localhost:8023/v1"))
@@ -72,6 +82,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--reader-max-concurrent-requests", type=int, default=16)
     parser.add_argument("--max-completion-tokens", type=int, default=20000)
     parser.add_argument("--memory-context-max-tokens", type=int, default=200000)
+    parser.add_argument("--memory-search-limit", type=int, default=None)
     parser.add_argument("--reader-enable-thinking", action=argparse.BooleanOptionalAction, default=True)
 
     parser.add_argument("--controller-model", default=os.getenv("LME_CONTROLLER_MODEL", "Qwen/Qwen3.5-9B"))
@@ -331,17 +342,18 @@ def main() -> None:
         adapter_params.pop("domain", None)
         adapter_config = SupermemoryAdapterConfig.from_memory_params(adapter_params)
         adapter_config.resolve_api_key()
-        if not args.reader_base_url or not args.reader_model:
-            raise RuntimeError("Supermemory evaluation requires reader base URL and model")
-        if not os.getenv(args.reader_api_key_env):
-            raise RuntimeError(
-                f"Missing reader key in environment variable {args.reader_api_key_env}"
-            )
-        if not os.getenv(args.evaluator_api_key_env):
-            raise RuntimeError(
-                "Missing evaluator key in environment variable "
-                f"{args.evaluator_api_key_env}"
-            )
+        if not args.skip_evaluation:
+            if not args.reader_base_url or not args.reader_model:
+                raise RuntimeError("Supermemory evaluation requires reader base URL and model")
+            if not os.getenv(args.reader_api_key_env):
+                raise RuntimeError(
+                    f"Missing reader key in environment variable {args.reader_api_key_env}"
+                )
+            if not os.getenv(args.evaluator_api_key_env):
+                raise RuntimeError(
+                    "Missing evaluator key in environment variable "
+                    f"{args.evaluator_api_key_env}"
+                )
         validate_preflight_gate(
             repo_root=REPO_ROOT,
             base_url=adapter_config.resolve_base_url(),
@@ -398,6 +410,12 @@ def main() -> None:
     ]
     if not args.reader_enable_thinking:
         harness_argv.append("--reader-disable-thinking")
+    if args.memory_search_limit is not None:
+        harness_argv.extend(["--memory-search-limit", str(args.memory_search_limit)])
+    if args.save_memory:
+        harness_argv.append("--save-memory")
+    if args.skip_evaluation:
+        harness_argv.append("--skip-evaluation")
     if args.shuffle_questions_seed is not None:
         harness_argv.extend(["--shuffle-questions-seed", str(args.shuffle_questions_seed)])
     print(json.dumps({"runtime_dir": str(runtime_dir), "method": args.method}, indent=2))

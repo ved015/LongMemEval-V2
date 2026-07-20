@@ -27,6 +27,7 @@ RESERVED_METADATA_KEYS = frozenset(
         "haystackHash",
         "trajectoryId",
         "trajectoryOrder",
+        "previousTrajectoryId",
         "documentType",
         "stateIndex",
         "step",
@@ -96,6 +97,14 @@ class DocumentPlan:
 
     trajectory_id: str
     documents: tuple[DocumentSpec, ...]
+    # Upload every physical document for this trajectory through one
+    # POST /v3/documents/batch request. Documents must have no intra-trajectory
+    # dependencies and must fit without splitting.
+    batch_upload: bool = False
+    # Scope every document's ingestion-time context to memories whose source
+    # metadata belongs to the immediately previous trajectory in haystack
+    # order. This also forces trajectories to be processed sequentially.
+    context_from_previous_trajectory: bool = False
     declared_invariants: tuple[str, ...] = ()
     notes: str | None = None
 
@@ -103,6 +112,8 @@ class DocumentPlan:
         return {
             "trajectory_id": self.trajectory_id,
             "documents": [doc.canonical_payload() for doc in self.documents],
+            "batch_upload": self.batch_upload,
+            "context_from_previous_trajectory": self.context_from_previous_trajectory,
             "declared_invariants": list(self.declared_invariants),
             "notes": self.notes,
         }
@@ -135,6 +146,9 @@ class TrajectoryConversionApproach(ABC):
 
     name: str = ""
     version: int = 0
+    # Modules whose source directly defines this approach's behavior. Their
+    # bytes are included in the approach source hash for reproducible resumes.
+    source_dependency_modules: tuple[str, ...] = ()
 
     @abstractmethod
     def plan(

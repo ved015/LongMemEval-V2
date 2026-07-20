@@ -17,6 +17,7 @@ from __future__ import annotations
 import shutil
 import sqlite3
 import threading
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -126,6 +127,7 @@ class SupermemoryMemory(Memory):
         self._client: SupermemoryClient | None = None
         self._engine: IngestionEngine | None = None
         self._search_runner: SearchRunner | None = None
+        self._runtime_search_limit: int | None = None
         self._harness_cancel_event: threading.Event | None = None
         self._diagnostics_local = threading.local()
 
@@ -204,6 +206,20 @@ class SupermemoryMemory(Memory):
         cancel_event = kwargs.get("cancel_event")
         if isinstance(cancel_event, threading.Event):
             self._harness_cancel_event = cancel_event
+        search_limit = kwargs.get("search_limit")
+        if search_limit is not None:
+            require(
+                isinstance(search_limit, int)
+                and not isinstance(search_limit, bool)
+                and search_limit >= 1,
+                "supermemory runtime search_limit must be a positive integer",
+            )
+            self._runtime_search_limit = search_limit
+            if self._search_runner is not None:
+                self._search_runner.config = replace(
+                    self.adapter_config,
+                    search_limit=search_limit,
+                )
         return None
 
     # ------------------------------------------------------------------
@@ -391,10 +407,16 @@ class SupermemoryMemory(Memory):
             roots.append(self.trajectories_root_dir / "screenshots")
         require(self._client is not None, "client must be open")
         require(self._store is not None, "store must be open")
+        search_config = self.adapter_config
+        if self._runtime_search_limit is not None:
+            search_config = replace(
+                search_config,
+                search_limit=self._runtime_search_limit,
+            )
         self._search_runner = SearchRunner(
             client=self._client,
             store=self._store,
-            config=self.adapter_config,
+            config=search_config,
             identity=identity,
             artifacts_dir=state_dir / QUERY_ARTIFACTS_DIR_NAME,
             screenshot_resolver=make_screenshot_resolver(roots),

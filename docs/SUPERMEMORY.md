@@ -46,7 +46,7 @@ Checkpointed ingestion engine                supermemory_adapter/ingestion.py
         │  deterministic customId upserts, filterByMetadata causal scoping,
         │  status polling, reconciliation, resume
         ▼
-Supermemory raw document API                 POST /v3/documents
+Supermemory raw document API                 POST /v3/documents or /v3/documents/batch
         ⋮
 memory.query(question)                       supermemory_adapter/retrieval.py
         │  one measured POST /v4/search (hybrid), raw artifact saved,
@@ -70,11 +70,12 @@ Official reader → official evaluators → official aggregation
   deduplicates by customId (same content → skip), so ambiguous-timeout retries
   can never create untracked duplicates.
 - **causalKey** — `{trajectoryId}:{documentOrdinal}:{partIndex}` on every
-  part; each dependent part carries `filterByMetadata: {causalKey:
-  <predecessorKey>}` so document-to-document memory extraction is causally
-  scoped to its declared predecessor and can never attach to another
-  trajectory (`root_filter_mode: "self"` scopes root documents to themselves,
-  i.e. an empty extraction context).
+  part; each dependent part carries an AND metadata filter containing the run
+  fingerprint, trajectory ID, exact predecessor causal key, and predecessor
+  state index when applicable. Document-to-document memory extraction is thus
+  scoped to the immediately preceding state in the same trajectory and run.
+  `root_filter_mode: "self"` scopes root documents to their own unmatched key,
+  i.e. an empty extraction context.
 
 ## Setup
 
@@ -89,13 +90,14 @@ endpoint/key (`READER_BASE_URL`, `READER_API_KEY`, `READER_MODEL`), and
 `OPENAI_API_KEY` for the official LLM evaluators
 (default `gpt-5.2`, `medium` reasoning effort — the official configuration).
 
-The reader is provider-neutral and uses an OpenAI-compatible endpoint. A
-Cloudflare credential can be placed in `READER_API_KEY`; set
-`READER_BASE_URL` and `READER_MODEL` to Cloudflare's exact compatible endpoint
-and model identifier. Before scoring, verify that this endpoint exposes the
-required Qwen model and accepts the official text/image request shape and
-context size; a different Qwen checkpoint is a disclosed benchmark variant,
-not a reproduction of the official reader condition.
+The reader uses an OpenAI-compatible endpoint. The supplied OpenRouter defaults
+select `qwen/qwen3.5-9b`; the existing thinking flag is translated to
+OpenRouter's `reasoning.enabled` request field. A Cloudflare credential can be
+placed in `READER_API_KEY` instead when `READER_BASE_URL` and `READER_MODEL` are
+changed to Cloudflare's exact compatible endpoint and model identifier. Before
+scoring, verify that the selected endpoint accepts the official text/image
+request shape and context size; a different Qwen checkpoint is a disclosed
+benchmark variant, not a reproduction of the official reader condition.
 
 Install the official environment per the top-level README, then prepare and
 validate the dataset (`data/download_data.py`, `data/prepare_data.py`,
@@ -118,6 +120,11 @@ identical infrastructure. To add one:
    uploads explicitly with `allow_parallel_upload` (independence is never
    inferred). Use the typed fields (`state_index`, `step`, `screenshot_path`)
    for infra-owned metadata; reserved metadata keys are rejected.
+   For a trajectory-level batch approach, set `DocumentPlan.batch_upload=True`;
+   every document must have no intra-trajectory dependency and fit in one
+   physical part. Set `context_from_previous_trajectory=True` only when batches
+   must execute sequentially with predecessor-trajectory ingestion context;
+   leave it false for isolated trajectory batches that may run concurrently.
 4. Set a unique `name` and integer `version`; bump the version on any
    behavior change (version + module source hash enter the run fingerprint).
 5. Declare your retention/leakage invariants in `declared_invariants()`;
@@ -168,7 +175,9 @@ container without modifying an official haystack:
 ```bash
 python scripts/supermemory_canary.py \
   --domain enterprise --tier small \
-  --question-id <question-id> --trajectory-position 0
+  --question-id <question-id> --trajectory-position 0 \
+  --container-tag <fresh-exact-container-tag> \
+  --output-dir <fresh-local-checkpoint-directory>
 ```
 
 This performs ingestion only. Add `--query "..."` for one normal V4 hybrid
@@ -251,6 +260,7 @@ on `run_eval.py`, or in `memory_params` when invoking `harness.py` directly.
 | `approach` | — (required) | registered approach name |
 | `approach_version` | null | optional pin; mismatch fails fast |
 | `container_prefix` | `lme-v2` | |
+| `container_tag_override` | `null` | Optional exact container tag; must be a fresh namespace for the run. |
 | `dataset_revision` | `unspecified` | placeholder only; canary/full launchers require an exact snapshot revision |
 | `trajectory_concurrency` | 4 | independent trajectories per container |
 | `document_concurrency_per_trajectory` | 1 | >1 only affects explicitly parallel documents |
@@ -270,7 +280,7 @@ on `run_eval.py`, or in `memory_params` when invoking `harness.py` directly.
 | `dreaming` | `instant` | required; dynamic grouping is rejected because it is timing-dependent and has a separate readiness lifecycle |
 | `root_filter_mode` | `self` | root docs extract with an empty memory context; `none` sends no filter |
 | `allow_multi_predecessor` | false | enable only after preflight verifies array-filter semantics |
-| `record_memory_counts` | true | zero-memory diagnostics via `/v3/documents/by-ids` |
+| `record_memory_counts` | true | zero-memory diagnostics via `/v3/documents/documents/by-ids` |
 | `resume` | true | |
 | `force_new_run` | false | a new run requires a fresh output directory either way |
 | `fingerprint_includes_repo_commit` | false | set true to make any commit invalidate containers (frozen runs) |

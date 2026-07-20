@@ -300,7 +300,7 @@ class Preflight:
             "endpoints": {
                 "ingest": "POST /v3/documents",
                 "status": "GET /v3/documents/{customId}",
-                "by_ids": "POST /v3/documents/by-ids",
+                "by_ids": "POST /v3/documents/documents/by-ids",
                 "search": "POST /v4/search",
             },
             "checks": redact(self.checks),
