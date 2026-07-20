@@ -1,0 +1,6 @@
+{
+  "container_tag_override": "sm_project_lme_small_approach2_full",
+  "trajectory_concurrency": 1,
+  "document_concurrency_per_trajectory": 1,
+  "max_in_flight_requests": 1
+}
